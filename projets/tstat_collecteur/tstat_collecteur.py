@@ -14,9 +14,16 @@ Rôle :
     4. Logger le résultat et terminer proprement
 
 Déduplication (protection contre chevauchement de cron) :
-    Un fichier verrou (.lock) est créé au démarrage et supprimé à la fin.
+    Le verrou (.lock) est vérifié après le bootstrap du framework (log, DB, etc.),
+    jamais avant : le bootstrap fait partie intégrante du démarrage du programme
+    et ne doit pas être court-circuité pour « gagner du temps » — sinon toute
+    anomalie sur le verrou finit non journalisée.
+    Un fichier verrou est créé au démarrage et supprimé à la fin.
     Si le verrou existe au démarrage → une instance tourne déjà → on sort immédiatement.
     Le verrou contient le PID courant pour diagnostic.
+    Si le PID du verrou ne correspond à aucun processus actif (ex : redémarrage
+    serveur ayant laissé le fichier orphelin), le verrou est considéré périmé
+    et remplacé automatiquement.
 """
 
 import sys
@@ -53,22 +60,60 @@ INI_FILE   = str(_SCRIPT_DIR / "config" / "tstat_collecteur.ini")
 # Verrou anti-chevauchement
 # --------------------------------------------------
 
-def _acquérir_verrou(chemin_lock: Path) -> bool:
+def _pid_est_actif(pid: int) -> bool:
+    """
+    Teste si un processus portant ce PID est actuellement actif.
+    Ne tue rien — sonde uniquement l'existence du processus (compatible Windows).
+    """
+    if sys.platform == "win32":
+        import ctypes
+        PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+        if handle:
+            kernel32.CloseHandle(handle)
+            return True
+        # Accès refusé (5) -> le process existe mais appartient à un autre compte
+        return ctypes.get_last_error() == 5
+    else:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return False
+        except PermissionError:
+            return True  # process existe mais appartient à un autre utilisateur
+        return True
+
+
+def _acquérir_verrou(chemin_lock: Path, log) -> bool:
     """
     Crée le fichier verrou si absent.
-    Retourne True si le verrou a été acquis, False si déjà présent.
+    Si un verrou existe mais que son PID ne correspond à aucun processus actif
+    (ex : redémarrage serveur ayant laissé le fichier orphelin), il est
+    considéré comme périmé et remplacé.
+    Retourne True si le verrou a été acquis, False si une instance tourne déjà.
     """
     if chemin_lock.exists():
         try:
-            pid_existant = chemin_lock.read_text(encoding="utf-8").strip()
-        except OSError:
-            pid_existant = "inconnu"
-        print(
-            f"[tstat_collecteur] Verrou présent (PID={pid_existant}) "
-            "— une instance tourne déjà. Sortie.",
-            file=sys.stderr
+            pid_existant = int(chemin_lock.read_text(encoding="utf-8").strip())
+        except (OSError, ValueError):
+            pid_existant = None
+
+        if pid_existant is not None and _pid_est_actif(pid_existant):
+            # Arrêt prématuré du programme -> critical
+            log.critical(
+                f"tstat_collecteur | Verrou présent (PID={pid_existant}) "
+                "— une instance tourne déjà. Sortie."
+            )
+            return False
+
+        # Le programme continue -> pas de critical, mais consigné dans tous
+        # les cas (indépendamment du niveau de log configuré), sans déclencher
+        # d'alerte email pour un incident qui s'autocorrige.
+        log.always(
+            f"tstat_collecteur | Verrou périmé détecté (PID={pid_existant}) "
+            "— aucun processus actif. Remplacement."
         )
-        return False
 
     chemin_lock.parent.mkdir(parents=True, exist_ok=True)
     chemin_lock.write_text(str(os.getpid()), encoding="utf-8")
@@ -166,25 +211,29 @@ def main():
         projet_ver = PROJET_VER
     )
 
-    # --- Verrou anti-chevauchement ---
-    chemin_lock = _SCRIPT_DIR / "logs" / "tstat_collecteur.lock"
-    if not _acquérir_verrou(chemin_lock):
-        sys.exit(0)   # Pas une erreur — juste une instance déjà active
+    bootstrap     = None
+    chemin_lock   = _SCRIPT_DIR / "logs" / "tstat_collecteur.lock"
+    verrou_acquis = False
 
-    bootstrap = None
     try:
-        # --- Bootstrap framework ---
+        # --- Bootstrap framework (incontournable, avant toute logique métier) ---
         bootstrap = AppBootstrap(INI_FILE, clsINICollecteur, mode="console")
         log    = bootstrap.oLog
         params = bootstrap.oIni.collecteur_params
 
         log.debug("tstat_collecteur | Démarrage.")
 
+        # --- Verrou anti-chevauchement ---
+        verrou_acquis = _acquérir_verrou(chemin_lock, log)
+        if not verrou_acquis:
+            return   # Pas une erreur — juste une instance déjà active
+
         # --- Véhicules actifs ---
         vehicules = _charger_vehicules_actifs()
 
         if not vehicules:
-            log.warning("tstat_collecteur | Aucun véhicule actif trouvé — fin.")
+            # Arrêt prématuré du programme -> critical
+            log.critical("tstat_collecteur | Aucun véhicule actif trouvé — fin.")
             return
 
         log.debug(f"tstat_collecteur | {len(vehicules)} véhicule(s) actif(s).")
@@ -195,21 +244,19 @@ def main():
 
         log.debug("tstat_collecteur | Traitement terminé.")
 
-    except RuntimeError as e:
-        # AppBootstrap lève RuntimeError en mode console sur erreur fatale
-        print(f"[ERREUR FATALE] {e}", file=sys.stderr)
+    except RuntimeError:
+        # AppBootstrap lève RuntimeError en mode console sur erreur fatale —
+        # la notification (log critical ou stderr) a déjà été faite en interne.
         sys.exit(1)
 
     except Exception as e:
-        # Filet de sécurité — ne devrait pas arriver
-        if bootstrap and hasattr(bootstrap, "oLog"):
-            bootstrap.oLog.critical(f"tstat_collecteur | Exception fatale : {e}")
-        else:
-            print(f"[ERREUR FATALE] {e}", file=sys.stderr)
+        # Filet de sécurité — capture toute exception imprévue après le bootstrap
+        log.critical(f"tstat_collecteur | Exception fatale : {e}")
         sys.exit(1)
 
     finally:
-        _liberer_verrou(chemin_lock)
+        if verrou_acquis:
+            _liberer_verrou(chemin_lock)
 
 
 if __name__ == "__main__":
