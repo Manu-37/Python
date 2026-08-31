@@ -113,7 +113,7 @@ class BASMixin(clsAlchemy_ABS):
         return self.t_bas_env_nbe
     
 
-class CBAS(BASMixin, TBaseBas):
+class cBAS(BASMixin, TBaseBas):
     """
     Classe métier finale pour t_base_bas.
     Hérite du mixin métier et de la classe SQLAlchemy générée.
