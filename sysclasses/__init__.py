@@ -6,6 +6,7 @@ from .clsCrypto      import clsCrypto
 from .clsDBA_SQL     import clsDBA_SQL
 from .clsDBAManager  import clsDBAManager
 from .clsSQL_Postgre import clsSQL_Postgre
+from .clsSQL_MSSQL   import clsSQL_MSSQL
 from .clsLOG         import clsLOG
 from .clsEmailManager import clsEmailManager
 from .exceptions     import ErreurValidationBloquante, AvertissementValidation

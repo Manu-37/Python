@@ -1,0 +1,53 @@
+# Reprise du projet « détection d'oiseaux dans de longs plans fixes » (DVR_Tools)
+
+Tu me connais déjà sur ce projet : ne me réexplique pas les bases. Challenge-moi techniquement, réponds en français, et mesure plutôt que deviner (nous avons perdu du temps à régler à l'aveugle).
+
+## Objectif
+Plans fixes très longs (~1h30, ~99 Go pour l'exemple) de nourrissage d'oiseaux (mésanges notamment) : je veux récupérer automatiquement uniquement les passages avec au moins un oiseau, avec n (à déterminer à l'exécution) s de marge avant et après. Quelques erreurs sont acceptables si le gain de temps est énorme. Découpe finale prévue dans LosslessCut (copie sans réencodage), via un CSV de secondes.
+
+**Mes plans ne sont pas tous du même type.** Le seul exemple analysé jusqu'ici (PGH56008) est un gros plan : caméra posée devant un pot garni de graines, un oiseau à la fois, l'oiseau occupe une bonne part de l'image (5 à 9 %). J'ai aussi :
+- des plans où la caméra n'est pas devant un sujet aussi évident (pas de point d'arrivée unique des oiseaux) ;
+- des plans larges montrant le contexte global du nourrissage, avec 2, 3, 4 oiseaux ou plus en même temps, donc des oiseaux plus petits dans l'image.
+La solution doit être **générale**, et pas calée sur la géométrie du pot (voir « Enseignements » : la zone d'analyse « pot » a déjà échoué). Durées attendues : ~3 à 10 s par événement pour le gros plan ; probablement bien plus longues, voire continues, quand plusieurs oiseaux se succèdent ou se chevauchent (à confirmer sur des extraits).
+
+## Formats
+- Fichier d'exemple PGH56008.MOV : 4K 25 i/s, 4:2:2 10 bits, H.264 inter-images (~147 Mbps).
+- **Le 4:2:2 10 bits n'est PAS vital** : mes nouvelles vidéos (28/11/2026) sont en **4K 4:2:0 8 bits 25 i/s**, et ça ne mérite pas la dépense du 4:2:2. Concevoir pour les deux, optimiser pour le 4:2:0 8 bits. 25 i/s principal, 50 i/s possible, jamais au-delà, ou si au dela on sera clairement dans des prises de ralentis codées 25i/s
+
+## Environnement
+Windows, PowerShell, VS Code, Python 3.13 (venv), FFmpeg 9.1 (winget), **OpenCV 4.10.0.84 obligatoire** (OpenCV 5.x ne lit plus les modèles Caffe), RTX 3080 Ti, DaVinci Resolve Studio 21.x, LosslessCut. Scripts dans D:\Emmanuel\OneDrive\DEV\Python\projets\DVR_Tools. Tu n'as pas accès à ma machine ; ton environnement n'a qu'un cœur, donc tu peux tester la justesse mais pas mesurer la vitesse en parallèle.
+
+## État actuel (scripts)
+- detect_events.py : mouvement seul (MOG2). Trop de faux positifs (vent dans les branches).
+- detect_birds.py : détecteur d'oiseaux seul (MobileNet-SSD Caffe, classe « bird »).
+- **detect_combined.py (version de référence)** : le mouvement (1 % de l'image, fusion 1,5 s) propose des candidats ; MobileNet-SSD (image écrasée + 3 recadrages carrés) ne tourne que pendant les candidats ; un candidat n'est gardé que s'il contient ≥ 1 détection ; début ≥ 1re détection − 3 s (--lead), fin ≤ dernière + 1,5 s (--tail), marge 1 s. Analyse à 5 échantillons/s (tout le flux est décodé). Sorties : _combo.csv (brut, --reuse), _segments.csv, _non_verifies.csv.
+- to_losslesscut.py : _segments.csv → CSV « début,fin,étiquette » en secondes.
+- Résultats : 20 min analysées en 5 min 15 s (~3,8× temps réel, ~95 images/s), 15 événements retenus (2,8 à 9,1 s), 28 candidats rejetés. L'extrait de validation (600-900 s) contient exactement 2 vrais passages (207,8-210,4 s et 246,0-249,6 s dans l'extrait) : tous deux retrouvés, 7-8 candidats de vent rejetés.
+
+## Enseignements acquis
+- Zone d'analyse « pot » : échec (rate les oiseaux en vol). Abandonnée.
+- MobileNet-SSD reconnaît bien l'oiseau de profil, mal debout ou de face. **Analyser toutes les images ne règle pas les bornes** (8/150 et 4/150 détections à 25 i/s sur l'extrait réduit), et **le flou n'est pas la cause** (netteté identique sur images détectées/non détectées). La cause est la pose, donc le modèle.
+- Les paramètres lead/tail viennent de 2 événements : points de départ, pas des vérités.
+- IntelliSearch de Resolve 21 testé : résultats mauvais pour ce cas.
+- Timecode : la timeline Resolve est décalée d'environ 4 min 54 s 09 images par rapport au plan. Les CSV sont en secondes depuis le début du fichier (bon repère pour LosslessCut) ; dans l'API Resolve, utiliser des numéros d'image depuis le début du clip.
+- **Tout ce qui précède n'est validé que sur le gros plan du pot** (2 événements dans un extrait de 5 min, puis 15 événements sur 20 min jugés plausibles). Les paramètres (seuil de mouvement 1 % de l'image, --lead 3 s, --tail 1,5 s, entrée du détecteur à 300x300) n'ont jamais été testés sur un plan large ou avec plusieurs oiseaux.
+- Hypothèses non testées sur les plans larges, à vérifier avec des extraits : (1) un petit oiseau peut couvrir bien moins de 1 % de l'image et ne jamais déclencher le candidat de mouvement ; (2) à 300x300, un oiseau lointain devient minuscule, donc des recadrages en tuiles, voire un détecteur plus fort (YOLO), pourraient être nécessaires ; (3) avec plusieurs oiseaux, les événements fusionnent en longues séquences, donc --tail/--merge-gap et le critère « au moins une détection » sont à revoir ; (4) le vent et le feuillage couvrent une plus grande part du cadre, avec plus de candidats parasites.
+
+## Idée de parallélisation (cette partie, mise en pause)
+Mon schéma : une file d'attente d'images identifiées par leur rang ; N fils de travail (nombre fixé) classent chaque image « candidate/rejetée » ; un superviseur reclasse les résultats par rang, forme des séquences d'images valides, les envoie à l'analyseur d'oiseaux (dans un fil) et écrit le CSV final.
+Analyse de faisabilité (verdict : faisable) :
+1. Le décodage inter-images est séquentiel par flux : la file est alimentée à la vitesse du décodeur. Pour aller plus vite, plusieurs FFmpeg sur des plages de temps différentes (-ss).
+2. Le test « candidat » doit être sans mémoire : le MOG2 actuel est à état (ma dépendance récursive). Options : le garder séquentiel dans le superviseur (quelques ms), ou différence avec l'image i−k, ou découpage en tranches avec recouvrement de ~60 s pour réchauffer le fond. Qualité à valider.
+3. File bornée (contre-pression), réduction avant la file (image 4K ≈ 25 Mo), tampon de reclassement par rang dans le superviseur.
+4. Outils : queue.Queue + threading, ThreadPoolExecutor/ProcessPoolExecutor, multiprocessing.Pool.imap (résultats ordonnés). OpenCV libère le GIL ; cv2.dnn est déjà multi-cœur : attention à la sur-souscription (cv2.setNumThreads). Dask/Ray/GStreamer : excessif.
+5. Le gain dépend du partage décodage/analyse (non mesuré). En 4:2:0 8 bits, le décodage est probablement moins coûteux, donc l'analyse en parallèle devient plus rentable.
+6. Le parallélisme fait gagner du temps ou autorise une analyse plus lourde ; il n'améliore pas la reconnaissance à lui seul. Piste « du grossier au fin » : passe 1 = mouvement bon marché sur tout le clip ; passe 2 = détecteur plus fort (YOLO, non testé, installation lourde) sur les seules fenêtres candidates (~25 % de la durée : ~293 s sur 1 200 s), en parallèle par fenêtre (fenêtres indépendantes).
+
+## En attente de moi
+- Temps de décodage seul sur 5 min : `Measure-Command { ffmpeg -v error -ss 600 -t 300 -i "<clip>" -an -f null - } | Select-Object TotalSeconds`
+- Cœurs du processeur : `Get-CimInstance Win32_Processor | Select-Object Name, NumberOfCores, NumberOfLogicalProcessors`
+- Relecture de l'analyse complète (~25 min) dans LosslessCut pour juger bornes et oublis. Non mesuré : rappel parmi les candidats rejetés.
+
+## Si je reprends
+Commence par me demander ces résultats, puis dis si un prototype (detect_pipeline.py, même détecteur, mêmes colonnes de CSV) vaut le coup. Teste la justesse sur mon extrait de référence (réduit 640x360, yuv420p) ; pour les mesures de vitesse, donne-moi des commandes à lancer chez moi.
+Avant tout développement, demande-moi un extrait réduit (640x360, yuv420p, ~5 min) de chaque type de plan, pour valider sur ces cas comme nous l'avons fait avec le gros plan.

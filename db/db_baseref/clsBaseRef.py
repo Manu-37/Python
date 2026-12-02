@@ -7,6 +7,7 @@ class clsBaseRef(clsEntity_ABS):
     L'Ancre : Elle centralise les outils pour toutes les tables du catalogue.
     """
     _DB_SYMBOLIC_NAME = "__REGISTRY__"
+    _DB_TYPE          = "POSTGRESQL"  # ou "MSSQL", "SQLITE", "ORACLE", "MYSQL", etc.
 
     def __init__(self, **kwargs):
         from sysclasses.clsDBAManager import clsDBAManager

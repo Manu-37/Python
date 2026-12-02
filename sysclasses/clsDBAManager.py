@@ -15,6 +15,11 @@ class clsDBAManager:
 
     _instance = None
 
+    # Types de base gérés. Type par défaut si non défini : POSTGRE.
+    # (verrue transitoire : à terme le type viendra d'une table de référence
+    #  de db_baseref, liée à BAS_ENV_NBE ; la signature de get_db() ne changera pas)
+    DB_TYPE_DEFAUT = "POSTGRE"
+
     def __new__(cls, config_inst=None):
         if cls._instance is None:
             if config_inst is None:
@@ -147,13 +152,39 @@ class clsDBAManager:
         )
         return None
 
-    def get_db(self, symbolique_name: str, env_type_test: str = None):
+    def _creer_engine(self, db_type: str | None):
+        """
+        Instancie le moteur correspondant au type de base.
+        db_type absent ou vide -> POSTGRE. Retourne None (et loggue) si type inconnu
+        ou si le module du moteur est indisponible.
+        Les moteurs autres que Postgre sont importés à la demande : un projet
+        PostgreSQL pur n'a pas besoin de pyodbc.
+        """
+        cle = db_type or self.DB_TYPE_DEFAUT
+
+        if cle == "POSTGRE":
+            return clsSQL_Postgre(self._log)
+
+        if cle == "MSSQL":
+            try:
+                from .clsSQL_MSSQL import clsSQL_MSSQL
+            except ImportError as e:
+                self._log.error(f"_creer_engine : moteur MSSQL indisponible ({e}).")
+                return None
+            return clsSQL_MSSQL(self._log)
+
+        self._log.error(f"_creer_engine : type de base inconnu '{db_type}'.")
+        return None
+
+    def get_db(self, symbolique_name: str, env_type_test: str = None, db_type: str = None):
         """
         Retourne une connexion active.
         - '__REGISTRY__' : toujours depuis le cache.
         - Autres noms   : résolution via les entités db_baseref si absent du cache.
         - env_type_test : paramètre optionnel pour forcer un type d'environnement spécifique
                           lors de la résolution (utilisé uniquement par le bouton test de BaseRef_Manager).
+        - db_type       : type de moteur ("POSTGRE", "MSSQL"). Non défini -> POSTGRE.
+                          Fourni par la classe-ancre de la base (constante _DB_TYPE).
         """
         if symbolique_name == '__REGISTRY__' and symbolique_name not in self._connections:
             raise RuntimeError(
@@ -195,7 +226,9 @@ class clsDBAManager:
 
         ssh_p = self._resolve_ssh(oNbe)
 
-        engine = clsSQL_Postgre(self._log)
+        engine = self._creer_engine(db_type)
+        if engine is None:
+            return None
         try:
             engine.connect_with_tunnel(db_p, ssh_p)
             self._connections[symbolique_name] = engine
@@ -205,7 +238,7 @@ class clsDBAManager:
             self._log.error(f"Échec connexion '{symbolique_name}' : {e}")
             return None
 
-    def test_connection(self, oNbe) -> dict:
+    def test_connection(self, oNbe, db_type: str = None) -> dict:
         """
         Teste une connexion de manière éphémère — sans inscription au pool.
 
@@ -238,7 +271,9 @@ class clsDBAManager:
         # ne sait pas (et n'a pas besoin de savoir) d'où viennent les valeurs.
         ssh_p = self._resolve_ssh(oNbe)
 
-        engine = clsSQL_Postgre(self._log)
+        engine = self._creer_engine(db_type)
+        if engine is None:
+            return {"succes": False, "erreur": f"Type de base inconnu ou moteur indisponible : {db_type}"}
         try:
             engine.connect_with_tunnel(db_p, ssh_p)
             self._log.info(
