@@ -1,6 +1,6 @@
 /* =====================================================================
    DB_Elec — schéma dbo — SQL Server 2025
-   Socle : point d'accès + abonnements + fichiers sources bruts + faits
+   Socle : point d'accès + abonnements et tarifs + fichiers sources bruts + faits
            + dimensions + rejets.
    À exécuter UNE fois (script de création, pas de DROP).
 
@@ -17,10 +17,14 @@
    - Triplets : PA (doublet) PointAcces | ABO Abonnement | FIS FichierSource
                 JIM JournalImport | REJ Rejet | DAT Date | QHE QuartHeure
                 PQU PuissanceQuart | CJO ConsoJour | IJO IndexJour
-                PMJ PmaxJour | PDH (vue) PuissanceDemiHeure
+                PMJ PmaxJour | OPT OptionTarifaire | TAR Tarif (prix du kWh)
+                TAB TarifAbonnement | PDH (vue) PuissanceDemiHeure
                 CJI (vue) ConsoJourDepuisIndex
    - Index : IX_<colonne(s)> ; FK : FK_<triplet enfant>_<triplet parent>
      (déclarées explicitement, sans CASCADE).
+   - Tables de référence : clé primaire = entier auto-incrémenté (<TRIPLET>_Id) ;
+     clé fonctionnelle = contrainte UNIQUE SÉPARÉE (CST_<TRIPLET>_<colonnes>, composée si besoin).
+     Jamais confondues, sauf dans les tables de liaison.
 
    POINT D'ACCÈS
    - Toute donnée liée à une consommation (fichiers, faits, abonnements)
@@ -38,8 +42,8 @@
      Vraies mesures 15 min (depuis le 28/10/2026) : = 1.
      Toute analyse fine (pointes, variations, percentiles) filtre sur = 1 ;
      les agrégats >= 30 min sont exacts dans les deux cas.
-   - Horodatage stocké = DÉBUT d'intervalle. EDF fournit la FIN d'intervalle (00:00:00 = minuit de fin de journée) : 
-        le chargeur la convertit (constat vérifié sur les index HC/HP).
+   - Horodatage stocké = DÉBUT d'intervalle. EDF fournit la FIN d'intervalle (00:00:00 =
+     minuit de fin de journée) : le chargeur la convertit (constat vérifié sur les index HC/HP).
    - PQU_TsUtc = clé technique (résout l'heure doublée de l'automne) ;
      PQU_TsLocal = heure lue dans le fichier. L'UTC est calculé par le
      chargeur (fichier en ordre décroissant => lève l'ambiguïté).
@@ -47,10 +51,7 @@
      l'inverse ; PQU_DonneeQuartReelle 0 -> 1 autorisé, jamais 1 -> 0.
    - Conso mensuelle et puissance max annuelle : non chargées (agrégats
      dérivés) ; servent de CONTRÔLE (JIM_ControleEcart).
-   - Couleur Tempo : DAT_CouleurTempo = couleur de la date, c'est celle des
-     heures pleines qui commandent la facture. Approximation assumée : les
-     heures creuses de 00:00 à 06:00 relèvent en réalité de la couleur de
-     la veille (impact faible, heures creuses).
+   - Couleur Tempo : DAT_CouleurTempo = couleur du jour Tempo qui DÉMARRE à 06:00 à cette date (Maj_CouleurTempo.sql).
    ===================================================================== */
 SET NOCOUNT ON;
 GO
@@ -69,21 +70,73 @@ CREATE TABLE dbo.T_PA_PA (
 );
 GO
 
-/* ---------- 0b. Abonnements (historisés : puissance souscrite, option) ---------- */
+/* ---------- 0b. Référence : option tarifaire (Tempo, Base, HC/HP...) ---------- */
+CREATE TABLE dbo.T_OptionTarifaire_OPT (
+    OPT_Id       INT IDENTITY(1,1) NOT NULL,
+    OPT_Code     NVARCHAR(40)      NOT NULL,   -- clé fonctionnelle (ex. TEMPO)
+    OPT_Libelle  NVARCHAR(80)      NOT NULL,
+    CONSTRAINT PK_OPT PRIMARY KEY (OPT_Id),
+    CONSTRAINT CST_OPT_Code UNIQUE (OPT_Code)
+);
+GO
+
+/* ---------- 0c. Abonnements (historisés : puissance souscrite, option) ---------- */
 CREATE TABLE dbo.T_Abonnement_ABO (
     ABO_Id                  INT IDENTITY(1,1) NOT NULL,
     PA_Id                   INT               NOT NULL,
+    OPT_Id                  INT               NOT NULL,   -- option tarifaire
     ABO_DateDebut           DATE              NOT NULL,
     ABO_DateFin             DATE              NULL,       -- NULL = abonnement en cours
     ABO_PuissanceSouscriteKva DECIMAL(5,1)    NOT NULL,
-    ABO_OptionTarifaire     NVARCHAR(40)      NOT NULL,   -- ex. Tempo, Base, HC/HP
     ABO_Commentaire         NVARCHAR(200)     NULL,
     CONSTRAINT PK_ABO PRIMARY KEY (ABO_Id),
     CONSTRAINT CST_ABO_PaDateDebut UNIQUE (PA_Id, ABO_DateDebut),
     CONSTRAINT CST_ABO_Puissance CHECK (ABO_PuissanceSouscriteKva > 0),
     CONSTRAINT CST_ABO_Dates CHECK (ABO_DateFin IS NULL OR ABO_DateFin >= ABO_DateDebut),
     CONSTRAINT FK_ABO_PA FOREIGN KEY (PA_Id)
-        REFERENCES dbo.T_PA_PA (PA_Id) ON DELETE NO ACTION ON UPDATE NO ACTION
+        REFERENCES dbo.T_PA_PA (PA_Id) ON DELETE NO ACTION ON UPDATE NO ACTION,
+    CONSTRAINT FK_ABO_OPT FOREIGN KEY (OPT_Id)
+        REFERENCES dbo.T_OptionTarifaire_OPT (OPT_Id) ON DELETE NO ACTION ON UPDATE NO ACTION
+);
+GO
+
+/* ---------- 0d. Tarifs : prix du kWh (dépendent de l'option et de la date, pas de la puissance) ---------- */
+CREATE TABLE dbo.T_Tarif_TAR (
+    TAR_Id          INT IDENTITY(1,1) NOT NULL,
+    OPT_Id          INT               NOT NULL,
+    TAR_DateDebut   DATE              NOT NULL,   -- 1er jour d'application de la grille
+    TAR_BleuHcTtc   DECIMAL(7,4)      NOT NULL,   -- € TTC par kWh
+    TAR_BleuHpTtc   DECIMAL(7,4)      NOT NULL,
+    TAR_BlancHcTtc  DECIMAL(7,4)      NOT NULL,
+    TAR_BlancHpTtc  DECIMAL(7,4)      NOT NULL,
+    TAR_RougeHcTtc  DECIMAL(7,4)      NOT NULL,
+    TAR_RougeHpTtc  DECIMAL(7,4)      NOT NULL,
+    TAR_Source      NVARCHAR(200)     NULL,
+    TAR_Commentaire NVARCHAR(200)     NULL,
+    CONSTRAINT PK_TAR PRIMARY KEY (TAR_Id),
+    CONSTRAINT CST_TAR_OptionDateDebut UNIQUE (OPT_Id, TAR_DateDebut),
+    CONSTRAINT CST_TAR_Prix CHECK (TAR_BleuHcTtc > 0 AND TAR_BleuHpTtc > 0 AND TAR_BlancHcTtc > 0
+        AND TAR_BlancHpTtc > 0 AND TAR_RougeHcTtc > 0 AND TAR_RougeHpTtc > 0),
+    CONSTRAINT FK_TAR_OPT FOREIGN KEY (OPT_Id)
+        REFERENCES dbo.T_OptionTarifaire_OPT (OPT_Id) ON DELETE NO ACTION ON UPDATE NO ACTION
+);
+GO
+
+/* ---------- 0e. Tarifs : abonnement mensuel (dépend de l'option, de la puissance et de la date) ---------- */
+CREATE TABLE dbo.T_TarifAbonnement_TAB (
+    TAB_Id           INT IDENTITY(1,1) NOT NULL,
+    OPT_Id           INT               NOT NULL,
+    TAB_PuissanceKva DECIMAL(5,1)      NOT NULL,   -- comme ABO_PuissanceSouscriteKva
+    TAB_DateDebut    DATE              NOT NULL,
+    TAB_MensuelTtc   DECIMAL(6,2)      NOT NULL,   -- € TTC par mois
+    TAB_Source       NVARCHAR(200)     NULL,
+    TAB_Commentaire  NVARCHAR(200)     NULL,
+    CONSTRAINT PK_TAB PRIMARY KEY (TAB_Id),
+    CONSTRAINT CST_TAB_OptionPuissanceDateDebut UNIQUE (OPT_Id, TAB_PuissanceKva, TAB_DateDebut),
+    CONSTRAINT CST_TAB_Puissance CHECK (TAB_PuissanceKva > 0),
+    CONSTRAINT CST_TAB_Mensuel CHECK (TAB_MensuelTtc > 0),
+    CONSTRAINT FK_TAB_OPT FOREIGN KEY (OPT_Id)
+        REFERENCES dbo.T_OptionTarifaire_OPT (OPT_Id) ON DELETE NO ACTION ON UPDATE NO ACTION
 );
 GO
 
