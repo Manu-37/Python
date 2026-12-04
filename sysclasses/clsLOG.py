@@ -157,7 +157,7 @@ class clsLOG:
 
         self._project_name  = get_projet_nom()
         self._version       = get_projet_ver()
-        self._instance_uuid = str(uuid.uuid4())[:8]
+        self._instance_uuid = str(uuid.uuid4())[:16]
         self._start_time    = datetime.datetime.now()
 
         self._email_profil_critique = self.log_params.get('email_profil_critique', 'ALERTES').upper()
