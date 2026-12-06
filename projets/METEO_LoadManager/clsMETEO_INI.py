@@ -16,6 +16,8 @@ class clsMETEO_INI(clsINICommun):
         delai_archive_jours  = 6             # l'archive (réanalyse) a ~5 jours de retard ; 6 = marge
         alerte_age_jours     = 3             # dernière donnée plus ancienne que ça : error
         fuseau               = Europe/Paris  # fuseau d'heure locale (nom IANA)
+        recap_mail           = 1             # 1 = mail récapitulatif à chaque exécution (PROD uniquement)
+        email_profil_recap   = ALERTES       # profil [EMAIL_xxx] utilisé pour ce mail
         timeout_secondes     = 60
         nb_tentatives        = 4             # par appel API, avec attente croissante
         pause_secondes       = 2             # attente de base entre tentatives (x2 à chaque essai)
@@ -38,6 +40,8 @@ class clsMETEO_INI(clsINICommun):
         d["delai_archive_jours"] = int(d.get("delai_archive_jours", 6))
         d["alerte_age_jours"]    = int(d.get("alerte_age_jours", 3))
         d["fuseau"] = d.get("fuseau", "Europe/Paris").strip() or "Europe/Paris"
+        d["recap_mail"] = d.get("recap_mail", "1").strip() not in ("0", "", "non", "false")
+        d["email_profil_recap"] = (d.get("email_profil_recap", "ALERTES").strip() or "ALERTES").upper()
         d["timeout_secondes"]    = int(d.get("timeout_secondes", 60))
         d["nb_tentatives"]       = int(d.get("nb_tentatives", 4))
         d["pause_secondes"]      = float(d.get("pause_secondes", 2))

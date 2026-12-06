@@ -19,6 +19,7 @@ Pas de verrou PID. Les alertes passent par clsLOG (mail à partir du niveau crit
 import argparse
 import datetime as dt
 import sys
+import time
 from pathlib import Path
 
 # --------------------------------------------------
@@ -35,6 +36,7 @@ from sysclasses.cste_chemins import init_chemins
 from sysclasses.AppBootstrap import AppBootstrap
 from clsMETEO_INI            import clsMETEO_INI
 from clsMETEO_Loader         import clsMETEO_Loader
+from clsMETEO_Recap          import clsMETEO_Recap
 
 PROJET_NOM = "METEO_LoadManager"
 PROJET_VER = "0.1.0"
@@ -46,6 +48,22 @@ def _lire_arguments():
     ap.add_argument("--depuis", type=dt.date.fromisoformat, default=None, help="AAAA-MM-JJ")
     ap.add_argument("--dry-run", action="store_true")
     return ap.parse_args()
+
+
+def _envoyer_recap(bootstrap, log, params, resultat, debut, duree_s):
+    """Mail récapitulatif de l'exécution (PROD uniquement, jamais bloquant)."""
+    if not params["recap_mail"]:
+        return
+    if bootstrap.oIni.env_params.get("type", "").upper() != "PROD":
+        log.debug("METEO_LoadManager | Mail récapitulatif non envoyé (environnement différent de PROD).")
+        return
+    try:
+        sujet, corps = clsMETEO_Recap.composer(resultat, params, debut, duree_s)
+        from sysclasses.clsEmailManager import clsEmailManager
+        clsEmailManager().envoyer(profil=params["email_profil_recap"], sujet=sujet, corps=corps)
+        log.info("METEO_LoadManager | Mail récapitulatif envoyé.")
+    except Exception as e:
+        log.warning(f"METEO_LoadManager | Mail récapitulatif non envoyé : {e}")
 
 
 def main():
@@ -69,7 +87,11 @@ def main():
             log.critical("METEO_LoadManager | Connexion à la base METEO impossible — fin.")
             sys.exit(1)
 
+        debut_exec = dt.datetime.now()
+        t0 = time.monotonic()
         resultat = clsMETEO_Loader(engine, params).executer(depuis=args.depuis, dry_run=args.dry_run)
+        if not args.dry_run:
+            _envoyer_recap(bootstrap, log, params, resultat, debut_exec, time.monotonic() - t0)
         if not resultat["succes"]:
             log.error(f"METEO_LoadManager | Chargement en échec : {resultat.get('erreur')}")
             sys.exit(1)

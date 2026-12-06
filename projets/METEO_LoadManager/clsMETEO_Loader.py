@@ -96,13 +96,22 @@ class clsMETEO_Loader:
     # ------------------------------------------------------------------
 
     def executer(self, depuis: dt.date = None, dry_run: bool = False) -> dict:
+        """
+        Retourne un compte rendu complet (utilisé par le mail récapitulatif) :
+        succes, erreur, type_erreur, stats (insérées, modifiées, sans valeur, hors plage),
+        fenetres (détail par fenêtre), derniere_definitive_avant, derniere_donnee.
+        """
         p   = self._params
         eng = self._engine
+        res = {"succes": False, "erreur": None, "type_erreur": None, "dry_run": dry_run,
+               "stats": {"inserees": 0, "modifiees": 0, "sans_valeur": 0, "hors_plage": 0},
+               "fenetres": [], "derniere_definitive_avant": None, "derniere_donnee": None}
         try:
             sta_id, lat, lon = self._resoudre_station()
             derniere = eng.execute_select(
                 "SELECT MAX(MHE_TsUtc) AS Dernier FROM dbo.T_MeteoHeure_MHE "
                 "WHERE STA_Id = ? AND MHE_Definitive = 1;", (sta_id,))[0]["Dernier"]
+            res["derniere_definitive_avant"] = derniere
             aujourdhui = dt.datetime.now(dt.timezone.utc).date()
 
             fenetres = self.planifier(aujourdhui, derniere, p["debut_historique"],
@@ -112,15 +121,16 @@ class clsMETEO_Loader:
             if dry_run:
                 for mode, d, f in fenetres:
                     self._log.info(f"METEO loader | dry-run : {mode:10s} {d} -> {f}")
-                return {"succes": True, "erreur": None}
+                res["succes"] = True
+                return res
 
-            total = {"insérées": 0, "modifiées": 0, "sans valeur": 0, "hors plage": 0}
             for mode, debut, fin in fenetres:
-                self._charger_fenetre(sta_id, lat, lon, mode, debut, fin, total)
+                res["fenetres"].append(self._charger_fenetre(sta_id, lat, lon, mode, debut, fin, res["stats"]))
 
-            self._log.info("METEO loader | terminé : " + ", ".join(f"{k}={v}" for k, v in total.items()))
-            self._verifier_fraicheur(sta_id)
-            return {"succes": True, "erreur": None}
+            self._log.info("METEO loader | terminé : " + ", ".join(f"{k}={v}" for k, v in res["stats"].items()))
+            res["derniere_donnee"] = self._verifier_fraicheur(sta_id)
+            res["succes"] = True
+            return res
 
         except Exception as e:
             try:
@@ -128,7 +138,8 @@ class clsMETEO_Loader:
             except Exception:
                 pass
             self._log.error(f"METEO loader | Arrêt sur erreur (le déjà chargé est conservé) : {e}")
-            return {"succes": False, "erreur": str(e)}
+            res["erreur"], res["type_erreur"] = str(e), type(e).__name__
+            return res
 
     # ------------------------------------------------------------------
 
@@ -190,20 +201,23 @@ class clsMETEO_Loader:
         eng.execute_non_query("DROP TABLE #Act;")
         eng.commit()
 
-        total["insérées"]    += ins
-        total["modifiées"]   += maj
-        total["sans valeur"] += sans_valeur
-        total["hors plage"]  += hors_plage
+        total["inserees"]    += ins
+        total["modifiees"]   += maj
+        total["sans_valeur"] += sans_valeur
+        total["hors_plage"]  += hors_plage
         self._log.info(f"METEO loader | {mode:10s} {debut} -> {fin} : reçues={len(brut)} "
                        f"insérées={ins} modifiées={maj} sans valeur={sans_valeur}")
+        return {"mode": mode, "debut": debut, "fin": fin, "recues": len(brut),
+                "inserees": ins, "modifiees": maj, "sans_valeur": sans_valeur}
 
     def _verifier_fraicheur(self, sta_id):
         dernier = self._engine.execute_select(
             "SELECT MAX(MHE_TsUtc) AS Dernier FROM dbo.T_MeteoHeure_MHE WHERE STA_Id = ?;", (sta_id,))[0]["Dernier"]
         if dernier is None:
             self._log.error("METEO loader | Aucune donnée en base après chargement.")
-            return
+            return None
         age = (dt.datetime.utcnow() - dernier).days
         if age > self._params["alerte_age_jours"]:
             self._log.error(f"METEO loader | Dernière donnée du {dernier:%d/%m/%Y %H:%M} UTC : "
                             f"{age} jours de retard (seuil {self._params['alerte_age_jours']}).")
+        return dernier
