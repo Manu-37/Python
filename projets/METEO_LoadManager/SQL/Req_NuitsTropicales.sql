@@ -13,8 +13,8 @@ GO
 DROP TABLE IF EXISTS #Nuit;
 DROP TABLE IF EXISTS #Serie;
 GO
-DECLARE @Seuil        DECIMAL(4,1) = 20.0;
-DECLARE @SeuilFort    DECIMAL(4,1) = 23.0;
+DECLARE @Seuil        DECIMAL(4,1) = 19.0;
+DECLARE @SeuilFort    DECIMAL(4,1) = 25.0;
 DECLARE @HeureDebut   INT = 21;              -- début de la nuit (heure locale, soir)
 DECLARE @HeureFin     INT = 7;               -- fin de la nuit (heure locale, matin, exclue)
 DECLARE @LongueurMin  INT = 2;               -- longueur minimale des séries listées dans le résultat 2

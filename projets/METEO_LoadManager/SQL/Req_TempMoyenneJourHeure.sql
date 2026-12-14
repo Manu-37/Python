@@ -1,7 +1,6 @@
 /* Température moyenne de chaque (jour, heure) de l'année, sur toutes les années disponibles.
    Heure LOCALE (Europe/Paris) : "05:00" = l'heure de la montre, été comme hiver. */
-USE DB_Meteo;
-GO
+
 WITH h AS (
     SELECT MONTH(m.MHE_DateLocale)     AS Mois,
            DAY(m.MHE_DateLocale)       AS Jour,

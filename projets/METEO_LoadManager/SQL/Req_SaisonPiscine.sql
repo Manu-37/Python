@@ -100,3 +100,4 @@ FROM   s
 WHERE  s.FinPrec IS NOT NULL
   AND  YEAR(s.FinPrec) = YEAR(s.Debut)
 ORDER BY s.Debut;
+

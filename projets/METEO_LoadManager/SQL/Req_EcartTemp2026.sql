@@ -28,5 +28,6 @@ SELECT RIGHT('0' + CAST(c.Mois AS VARCHAR(2)), 2) + '/' + RIGHT('0' + CAST(c.Jou
        r.NbAnnees
 FROM h c
 JOIN ref r ON r.Mois = c.Mois AND r.Jour = c.Jour AND r.Heure = c.Heure
-WHERE c.An = @Annee
-ORDER BY abs(CAST(c.Temp - r.TempRef AS DECIMAL(5,2))) desc, JourHeure;
+WHERE c.An = @Annee and c.mois=6 and c.Jour=23
+ORDER BY --abs(CAST(c.Temp - r.TempRef AS DECIMAL(5,2))) desc, 
+        JourHeure;
