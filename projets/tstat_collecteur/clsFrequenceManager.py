@@ -7,7 +7,7 @@ Responsabilite unique : repondre a la question "est-ce le moment d'appeler Tesla
 Aucun appel API, aucune ecriture en base - uniquement de la lecture et de la logique.
 
 Principe de fonctionnement :
-    Le cron lance tstat_collecteur.py toutes les 5 minutes.
+    Le cron lance tstat_collecteur.py toutes les 2 minutes.
     clsFrequenceManager consulte le dernier snapshot connu en base
     et compare l'ecart depuis le dernier appel a la frequence cible
     pour l'etat actif du vehicule (charge ou conduite).
@@ -16,28 +16,19 @@ Principe de fonctionnement :
     Si l'ecart est suffisant   -> on rappelle Tesla.
 
     Quand le vehicule dort (asleep / offline), il ne repond pas -
-    le collecteur ne le reveille jamais. La gestion de frequence
-    differenciee (nuit, gare long) n'a donc pas d'utilite pratique :
-    Tesla gere lui-meme son endormissement.
-    On conserve deux frequences distinctes (charge / conduite)
-    pour permettre des ajustements fins via le fichier ini.
+    le collecteur ne le reveille jamais.
+    Deux frequences distinctes (charge / conduite) sont reglables dans le fichier ini.
 
 Etats reconnus :
     "charge"   : vehicule branche (chg_state present et != Disconnected)
-                 -> freq_charge (jamais soumis a la plage nocturne :
-                    risque de rater la transition Complete/Stopped)
-    "conduite" : tout le reste (en mouvement, gare, nuit)
+                 -> freq_charge
+    "conduite" : tout le reste (en mouvement, gare)
                  -> freq_conduite
                  Le vehicule s'endort de lui-meme si inactif.
     "inconnu"  : aucun snapshot en base -> interrogation immediate
-
-OBSOLETE - code conserve pour retour arriere eventuel.
-La logique differenciee (nuit, gare_recent, gare_inactif) a ete abandonnee
-au profit d'une logique binaire charge/conduite.
-Pour restaurer : decommenter les blocs marques OBSOLETE.
 """
 
-from datetime import datetime, timezone, time as dt_time
+from datetime import datetime, timezone
 from sysclasses.clsLOG import clsLOG
 
 
@@ -55,11 +46,6 @@ class clsFrequenceManager:
     ETAT_CHARGE   = "charge"
     ETAT_CONDUITE = "conduite"
     ETAT_INCONNU  = "inconnu"
-
-    # OBSOLETE - etats differencies conserves pour retour arriere
-    # ETAT_GARE_RECENT   = "gare_recent"
-    # ETAT_GARE_INACTIF  = "gare_inactif"
-    # ETAT_NUIT          = "nuit"
 
     def __init__(self, params: dict, veh_id: int):
         self._log    = clsLOG()
@@ -123,40 +109,15 @@ class clsFrequenceManager:
 
         Priorites :
             1. Aucun snapshot -> inconnu (interrogation immediate)
-            2. En charge      -> charge  (jamais soumis a la nuit)
+            2. En charge      -> charge
             3. Tout le reste  -> conduite
-
-        OBSOLETE - ancienne logique differenciee (6 etats) :
-            1. Plage nocturne ET vehicule non branche -> nuit
-            2. Aucun snapshot -> inconnu
-            3. En charge -> charge
-            4. En conduite -> conduite
-            5. Gare depuis < seuil_inactif -> gare_recent
-            6. Gare depuis >= seuil_inactif -> gare_inactif
-
-        Code restaurable :
-            if self._dernier_snp is None:
-                return self.ETAT_INCONNU
-            chg_state = self._dernier_snp.get("chg_state")
-            if chg_state and chg_state not in ("Disconnected", None):
-                return self.ETAT_CHARGE
-            if self._est_nuit():
-                return self.ETAT_NUIT
-            drv_shiftstate = self._dernier_snp.get("drv_shiftstate")
-            if drv_shiftstate is not None:
-                return self.ETAT_CONDUITE
-            ecart = self._ecart_depuis_dernier_snapshot()
-            seuil_inactif = self._params["seuil_inactif"]
-            if ecart is None or ecart < seuil_inactif:
-                return self.ETAT_GARE_RECENT
-            return self.ETAT_GARE_INACTIF
         """
 
         # Priorite 1 : aucun snapshot
         if self._dernier_snp is None:
             return self.ETAT_INCONNU
 
-        # Priorite 2 : en charge - jamais soumis a la plage nocturne
+        # Priorite 2 : en charge
         chg_state = self._dernier_snp.get("chg_state")
         if chg_state and chg_state not in ("Disconnected", None):
             return self.ETAT_CHARGE
@@ -164,24 +125,6 @@ class clsFrequenceManager:
         # Priorite 3 : tout le reste
         # Le vehicule s'endort de lui-meme quand il n'a rien a faire.
         return self.ETAT_CONDUITE
-
-    # --------------------------------------------------
-    # OBSOLETE - methodes de la logique differenciee
-    # --------------------------------------------------
-
-    # def _est_nuit(self) -> bool:
-    #     maintenant = datetime.now().time()
-    #     debut = self._parse_heure(self._params["nuit_debut"])
-    #     fin   = self._parse_heure(self._params["nuit_fin"])
-    #     if debut <= fin:
-    #         return debut <= maintenant <= fin
-    #     else:
-    #         return maintenant >= debut or maintenant <= fin
-    #
-    # @staticmethod
-    # def _parse_heure(heure_str: str) -> dt_time:
-    #     h, m = heure_str.split(":")
-    #     return dt_time(int(h), int(m))
 
     # --------------------------------------------------
     # Ecart depuis le dernier snapshot
@@ -214,16 +157,6 @@ class clsFrequenceManager:
     def _freq_cible(self, etat: str) -> int:
         """
         Retourne la frequence cible en secondes pour l'etat donne.
-
-        OBSOLETE - ancienne table de mapping etendue (6 etats) :
-            mapping = {
-                self.ETAT_CHARGE:       self._params["freq_charge"],
-                self.ETAT_CONDUITE:     self._params["freq_conduite"],
-                self.ETAT_GARE_RECENT:  self._params["freq_gare_recent"],
-                self.ETAT_GARE_INACTIF: self._params["freq_gare_inactif"],
-                self.ETAT_NUIT:         self._params["freq_nuit"],
-                self.ETAT_INCONNU:      0,
-            }
         """
         mapping = {
             self.ETAT_CHARGE:   self._params["freq_charge"],
