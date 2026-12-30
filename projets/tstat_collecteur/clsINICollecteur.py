@@ -19,6 +19,7 @@ class clsINICollecteur(clsINICommun):
         retry_tentatives     = 3
         retry_delai          = 30
         retry_max_echecs     = 5
+        retry_rappel_echecs  = 30
 
     Clés OBSOLETES conservées pour retour arrière éventuel
     (lues mais ignorées par clsFrequenceManager) :
@@ -47,6 +48,8 @@ class clsINICollecteur(clsINICommun):
             retry_tentatives     : nombre de tentatives après le premier échec
             retry_delai          : secondes entre chaque tentative
             retry_max_echecs     : nombre d'échecs consécutifs avant email alerte
+            retry_rappel_echecs  : rappel email tous les N échecs ensuite
+                                   (30 = 1 h avec un cron toutes les 2 min)
         """
         d = self.get_section("COLLECTEUR")
 
@@ -69,5 +72,6 @@ class clsINICollecteur(clsINICommun):
         d["retry_tentatives"]     = int(d.get("retry_tentatives",       3))
         d["retry_delai"]          = int(d.get("retry_delai",           30))
         d["retry_max_echecs"]     = int(d.get("retry_max_echecs",       5))
+        d["retry_rappel_echecs"]  = int(d.get("retry_rappel_echecs",   30))
 
         return d

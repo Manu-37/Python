@@ -168,6 +168,8 @@ class clsCollecteur:
                 f"clsCollecteur | Véhicule '{etat}' — "
                 "pas de collecte, pas de réveil. Comportement normal."
             )
+            # L'API a répondu : la série d'échecs consécutifs est terminée.
+            self._reinitialiser_compteur_echecs()
             return None
 
         # --- Étape 2 : véhicule online → collecter les données complètes ---
@@ -526,7 +528,8 @@ class clsCollecteur:
     def _incrementer_compteur_echecs(self):
         """
         Incrémente le compteur d'échecs consécutifs persisté sur disque.
-        Si le seuil configuré est atteint → log critical → email en PROD.
+        Au seuil configuré, puis tous les retry_rappel_echecs échecs
+        tant que la panne dure → log critical → email en PROD.
 
         Le compteur est un fichier texte simple dans le dossier logs.
         Choix délibéré de ne pas utiliser la base de données :
@@ -555,7 +558,9 @@ class clsCollecteur:
             f"{self._params['retry_max_echecs']}"
         )
 
-        if compteur >= self._params["retry_max_echecs"]:
+        # Un mail au seuil, puis un rappel tous les retry_rappel_echecs échecs (ini).
+        if (compteur == self._params["retry_max_echecs"]
+                or compteur % self._params["retry_rappel_echecs"] == 0):
             self._log.critical(
                 f"clsCollecteur | {compteur} échecs consécutifs pour "
                 f"veh_id={self._veh_id} — API injoignable ou token invalide."
