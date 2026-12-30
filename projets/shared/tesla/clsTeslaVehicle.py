@@ -269,10 +269,12 @@ class clsTeslaVehicle:
     # Snapshot complet du véhicule
     # --------------------------------------------------
 
-    def get_vehicle_data(self, vehicle_id: int) -> dict:
+    def get_vehicle_data(self, vehicle_id: int, reveiller: bool = False) -> dict:
         """
         Récupère le snapshot complet des données du véhicule.
-        Réveille le véhicule si nécessaire.
+        Par défaut le véhicule n'est JAMAIS réveillé : si l'appel échoue,
+        l'erreur est retournée telle quelle. Avec reveiller=True (action
+        manuelle), un wake_up() est tenté avant un second appel.
 
         Retourne :
             {"erreur": None,  "data": {"charge_state": {...}, ...}}
@@ -281,6 +283,12 @@ class clsTeslaVehicle:
         self._log.info(f"clsTeslaVehicle | get_vehicle_data — vehicle_id={vehicle_id}")
 
         resultat = self._call(f"api/1/vehicles/{vehicle_id}/vehicle_data")
+
+        if resultat["erreur"] and not reveiller:
+            self._log.info(
+                f"clsTeslaVehicle | get_vehicle_data — pas de réveil : {resultat['erreur']}"
+            )
+            return resultat
 
         if resultat["erreur"]:
             self._log.info(
@@ -338,7 +346,7 @@ class clsTeslaVehicle:
         )
 
         # --- Récupération des données ---
-        res_data = self.get_vehicle_data(vehicle_id_tesla)
+        res_data = self.get_vehicle_data(vehicle_id_tesla, reveiller=True)
         if res_data["erreur"]:
             self._log.error(f"clsTeslaVehicle | save_snapshot — {res_data['erreur']}")
             return {"erreur": res_data["erreur"], "chemin": None}

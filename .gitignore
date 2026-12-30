@@ -36,3 +36,5 @@ db_manager/
 
 #Les fichiers JSON
 *.JSON
+#Les fichiers csv
+*.csv
